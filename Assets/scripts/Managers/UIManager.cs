@@ -52,6 +52,8 @@ public class UIManager : MonoBehaviour
     public GameObject collectionPanel;
     [Tooltip("主菜单“继续游戏”按钮（Inspector 拖入）：无局内存档时自动隐藏，有存档时显示")]
     public GameObject continueGameButton;
+    [Tooltip("内卷模式按钮上的锁图标（Inspector 拖入）：普通模式通关一次后自动隐藏")]
+    public GameObject involutionLockImage;
 
     /// <summary>
     /// 根据局内存档是否存在，显示/隐藏主菜单“继续游戏”按钮。
@@ -63,6 +65,18 @@ public class UIManager : MonoBehaviour
 
         bool hasSave = GameManager.Instance != null && GameManager.Instance.HasContinueSave();
         continueGameButton.SetActive(hasSave);
+    }
+
+    /// <summary>
+    /// 根据内卷模式解锁状态显示/隐藏锁图标（解锁 = 普通模式通关过至少一次）。
+    /// 在 ChangeState(MainMenu) 时自动调用。
+    /// </summary>
+    public void UpdateInvolutionLock()
+    {
+        if (involutionLockImage == null) return;
+
+        bool unlocked = GameManager.Instance != null && GameManager.Instance.IsInvolutionUnlocked();
+        involutionLockImage.SetActive(!unlocked);
     }
 
     //public GameObject confirmationPanel;// 确认对话框

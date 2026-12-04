@@ -66,7 +66,7 @@ public class CardManager : MonoBehaviour
             d.handInventoryIndices.Add(inventory != null ? inventory.IndexOf(card) : -1);
         }
 
-        d.currentFormulaCard = currentFormulaCard != null ? currentFormulaCard.name : "";
+        d.currentFormula = RunSaveManager.CaptureFormulaCard(currentFormulaCard);
 
         d.selectedSlotHandIndices.Clear();
         foreach (var card in selectedNumberCards)
@@ -109,12 +109,12 @@ public class CardManager : MonoBehaviour
         }
 
         currentFormulaCard = null;
-        if (!string.IsNullOrEmpty(d.currentFormulaCard))
+        if (!RunSaveManager.IsEmptyFormula(d.currentFormula))
         {
-            currentFormulaCard = RunSaveManager.FindFormulaCardData(d.currentFormulaCard);
+            currentFormulaCard = RunSaveManager.ResolveFormulaCard(d.currentFormula);
             if (currentFormulaCard == null)
             {
-                Debug.LogError($"[RunSave] 公式卡资产不存在：{d.currentFormulaCard}");
+                Debug.LogError($"[RunSave] 当前公式卡无法解析：id={d.currentFormula.id} pattern={d.currentFormula.pattern}");
                 return false;
             }
         }

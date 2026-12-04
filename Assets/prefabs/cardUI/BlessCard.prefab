@@ -239,8 +239,6 @@ MonoBehaviour:
   alwaysRefreshSprite: {fileID: 21300000, guid: 1c68c37cc6cf46240880a16698588017, type: 3}
   neverRefreshSprite: {fileID: 21300000, guid: 5a836cb4c663e5b4fbc0ecd08620758c, type: 3}
   currentRoundOnlySprite: {fileID: 21300000, guid: e58fe3e554a91e449b60944627088586, type: 3}
-  stackableNameColor: {r: 0, g: 1, b: 0, a: 1}
-  unStackableNameColor: {r: 0, g: 0, b: 0, a: 1}
   stackCountColor: {r: 1, g: 0.84, b: 0, a: 1}
 --- !u!1 &3733469981488298633
 GameObject:
@@ -276,8 +274,8 @@ RectTransform:
   m_LocalEulerAnglesHint: {x: 0, y: 0, z: 0}
   m_AnchorMin: {x: 0.5, y: 0.5}
   m_AnchorMax: {x: 0.5, y: 0.5}
-  m_AnchoredPosition: {x: 77.67872, y: 81.04378}
-  m_SizeDelta: {x: 44.6434, y: 37.9235}
+  m_AnchoredPosition: {x: 75.83581, y: 81.04378}
+  m_SizeDelta: {x: 43.6711, y: 37.9235}
   m_Pivot: {x: 0.5, y: 0.5}
 --- !u!222 &1537729618157836577
 CanvasRenderer:
@@ -300,7 +298,7 @@ MonoBehaviour:
   m_Name: 
   m_EditorClassIdentifier: 
   m_Material: {fileID: 0}
-  m_Color: {r: 0.19607843, g: 0.19607843, b: 0.19607843, a: 1}
+  m_Color: {r: 0.8805031, g: 0.556837, b: 0.37933618, a: 1}
   m_RaycastTarget: 1
   m_RaycastPadding: {x: 0, y: 0, z: 0, w: 0}
   m_Maskable: 1
@@ -309,9 +307,9 @@ MonoBehaviour:
       m_Calls: []
   m_FontData:
     m_Font: {fileID: 10102, guid: 0000000000000000e000000000000000, type: 0}
-    m_FontSize: 22
+    m_FontSize: 20
     m_FontStyle: 0
-    m_BestFit: 0
+    m_BestFit: 1
     m_MinSize: 2
     m_MaxSize: 40
     m_Alignment: 4
@@ -320,7 +318,7 @@ MonoBehaviour:
     m_HorizontalOverflow: 0
     m_VerticalOverflow: 0
     m_LineSpacing: 1
-  m_Text: 1
+  m_Text: 1111
 --- !u!1 &3884218589700131436
 GameObject:
   m_ObjectHideFlags: 0
@@ -451,8 +449,8 @@ RectTransform:
   m_LocalEulerAnglesHint: {x: 0, y: 0, z: 0}
   m_AnchorMin: {x: 0.5, y: 0.5}
   m_AnchorMax: {x: 0.5, y: 0.5}
-  m_AnchoredPosition: {x: -0.0000019073, y: 76.96888}
-  m_SizeDelta: {x: 200, y: 46.0742}
+  m_AnchoredPosition: {x: -3.2779, y: 76.96888}
+  m_SizeDelta: {x: 193.45, y: 46.0742}
   m_Pivot: {x: 0.5, y: 0.5}
 --- !u!222 &9114096244050319378
 CanvasRenderer:

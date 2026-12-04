@@ -517,7 +517,7 @@ public class BlessingLibrary : ScriptableObject
         allBlessings.Add(CreateBlessing(
             id: 47,
             name: "阴阳",
-            description: "每回合开始时，点数变为你原有点数的相反数（最优先生效）",
+            description: "每回合开始时，你的点数变为你原有点数的相反数；每回合商店初始必定会刷新一个“翻转”",
             type: BlessingData.BlessingType.YinYang,
             basePrice: 4000,
             isStackable: false,
@@ -648,7 +648,7 @@ public class BlessingLibrary : ScriptableObject
         allBlessings.Add(CreateBlessing(
             id: 60,
             name: "变卖",
-            description: "如果你至少有六张不含黄金数的数字卡，失去所有含黄金数的数字卡，获得黄金数总和两倍的永久倍率",
+            description: "如果你至少有六张不含黄金数的数字卡，失去所有含黄金数的数字卡，获得黄金数总和三倍的永久倍率",
             type: BlessingData.BlessingType.SellOff,
             basePrice: 2400,
             isStackable: true,

@@ -142,7 +142,7 @@ public class ShopManager : MonoBehaviour
 
         GenerateNumberCards();
         GenerateFormulaCards();
-        GenerateBlessings();
+        GenerateBlessings(false, true);   // 本回合商店初始生成（阴阳：必定出现一个"翻转"）
 
         // 祸星：本回合第一次生成（刚进商店）时仍可能出现在商店里
         MarkDisasterStarExcluded();
@@ -164,7 +164,7 @@ public class ShopManager : MonoBehaviour
         // CurrentRoundOnly（黄色）祝福必须继续保持排除（重置在 OpenShop 中进行）
         GenerateNumberCards();
         GenerateFormulaCards();
-        GenerateBlessings();
+        GenerateBlessings(true);   // 祸星：主动刷新时原地保留
 
         // 刷新 UI
         UIManager.Instance.RefreshShopUI();
@@ -172,6 +172,8 @@ public class ShopManager : MonoBehaviour
 
     public void InitializeRefreshCost()
     {
+        if (refreshCostText == null) return;
+
         // 丰盈宝库：本商店的第一次刷新显示“免费”，之后显示实际费用
         if (BlessingManager.Instance != null && BlessingManager.Instance.HasRichTreasure == 1
             && shopRefreshCount == 0)
@@ -310,7 +312,7 @@ public class ShopManager : MonoBehaviour
 
         card.layoutType = InferLayoutType(card);
         NumberCardInstance instance = new NumberCardInstance(card);
-        long price = (long)(instance.GetNumberCardPrice(card) * priceMultiplier);
+        long price = ScalePriceSaturated(instance.GetNumberCardPrice(card), priceMultiplier);
         return new ShopItem<NumberCardInstance>(instance, price);
     }
 
@@ -321,8 +323,26 @@ public class ShopManager : MonoBehaviour
             return new ShopItem<FormulaCardData>(null, 0);
         }
 
-        long finalPrice = (long)(card.CardPrice * priceMultiplier);
+        long finalPrice = ScalePriceSaturated(card.CardPrice, priceMultiplier);
         return new ShopItem<FormulaCardData>(card, finalPrice);
+    }
+
+    /// <summary>
+    /// 基础价 × 难度倍率，结果在 long 内饱和。
+    /// 直接写 (long)(long * float) 在数值超过 long 上限时（无尽模式后期的基础价本就会被
+    /// GetNumberCardPrice 饱和到 long.MaxValue，再乘 1.0x 以上的倍率即越界）会溢出成
+    /// 负数：商店出现负价商品，进而在保存时被"价格必须为非负整数"的校验判成篡改，
+    /// 整份局内存档作废（表现为"无尽模式下退出后无法继续"）。
+    /// </summary>
+    private static long ScalePriceSaturated(long basePrice, float multiplier)
+    {
+        if (basePrice <= 0 || multiplier <= 0f) return 0;
+
+        double scaled = basePrice * (double)multiplier;
+        if (double.IsNaN(scaled) || scaled <= 0) return 0;
+        if (scaled >= long.MaxValue) return long.MaxValue;
+
+        return (long)scaled;
     }
 
     private ShopItem<BlessingData> CreateBlessingShopItem(BlessingData blessing, float priceMultiplier)
@@ -469,7 +489,12 @@ public class ShopManager : MonoBehaviour
     /// <summary>
     /// 生成祝福商品
     /// </summary>
-    void GenerateBlessings()
+    /// <param name="preserveDisasterStar">主动刷新时是否原地保留祸星</param>
+    /// <param name="isShopInitial">
+    /// 是否为"每回合进入商店的首次生成"（OpenShop）。仅此一次会为阴阳祝福强制放入一个"翻转"；
+    /// 同回合内的付费刷新/免费刷新不算，避免刷新即可无限获得"翻转"。
+    /// </param>
+    void GenerateBlessings(bool preserveDisasterStar = false, bool isShopInitial = false)
     {
         // 先快照“本次生成前正在展示的祝福”，用于刷新时尽量换一批。
         // 必须在 shopBlessings.Clear() 之前取快照，否则剔除逻辑会因列表已清空而成为空操作。
@@ -481,6 +506,15 @@ public class ShopManager : MonoBehaviour
                 if (item != null && item.cardData != null)
                     previouslyDisplayed.Add(item.cardData);
             }
+        }
+
+        // 祸星：不会随"主动的商店刷新"被刷新掉——把当前展示中（玩家可见、未售出）的
+        // 那一个原样留下，刷新后仍占同一个槽位。只有进入新一次商店（OpenShop）才重新抽。
+        ShopItem<BlessingData> preservedDisasterStar = null;
+        int preservedDisasterSlot = -1;
+        if (preserveDisasterStar)
+        {
+            preservedDisasterStar = FindDisplayedDisasterStar(out preservedDisasterSlot);
         }
 
         shopBlessings.Clear();
@@ -526,9 +560,28 @@ public class ShopManager : MonoBehaviour
             return;
         }
         
+        // 阴阳：每回合商店初始生成时，强制放入一个"翻转"（占用最前面的槽位，保证玩家可见）
+        int yinYangAdded = 0;
+        if (isShopInitial && BlessingManager.Instance != null && BlessingManager.Instance.hasYinYang
+            && blessingLibrary != null)
+        {
+            BlessingData reverseBlessing = blessingLibrary.GetBlessingByType(BlessingData.BlessingType.Reverse);
+            if (reverseBlessing != null)
+            {
+                priceMultiplier = GetCurrentBlessingPriceMultiplier();
+                shopBlessings.Add(CreateBlessingShopItem(reverseBlessing, priceMultiplier));
+                yinYangAdded = 1;
+                Debug.Log("阴阳生效：本回合商店初始必定出现【翻转】");
+            }
+            else
+            {
+                Debug.LogWarning("阴阳：未在祝福库中找到【翻转】，本回合无法强制出现");
+            }
+        }
+
         if (wishBlessing != null)
         {
-            // 强制加入本次商品，优先占用第一个槽位
+            // 强制加入本次商品（阴阳的"翻转"之后，占用下一个槽位）
             priceMultiplier = GetCurrentBlessingPriceMultiplier();
             // 与实扣同口径（持有纯粹容器时按容器价）
             BigInteger price = BlessingManager.Instance.GetEffectiveBlessingPrice(wishBlessing, priceMultiplier);
@@ -541,7 +594,7 @@ public class ShopManager : MonoBehaviour
              wishAdded = 1; // 标记已占用1个位置
         }
 
-        // 暗箱操作：强制加入目标祝福，扣除2倍原价点数
+        // 暗箱操作：强制加入目标祝福，价格为其原价的相反数的 2 倍（负价在售）
         BlessingData darkBoxBlessing = BlessingManager.Instance.GetDarkBoxTargetBlessing();
         int darkBoxAdded = 0;
         if (darkBoxBlessing != null)
@@ -550,17 +603,21 @@ public class ShopManager : MonoBehaviour
             int currentCount = BlessingManager.Instance.GetBlessingCount(darkBoxBlessing.blessingId);
             BigInteger originalPrice = darkBoxBlessing.CalculatePrice(currentCount, priceMultiplier);
 
-            // 扣除 2 倍原价点数
-            BigInteger penaltyPoints = originalPrice * 2;
-            GameManager.Instance.AddPoints(-penaltyPoints);
-            Debug.Log($"暗箱操作生效：扣除 {penaltyPoints} 点数，强制刷新出【{darkBoxBlessing.blessingName}】");
+            // 购买暗箱操作时先扣 2 倍原价（只在第一次生成目标时扣，之后刷新不重复扣）；
+            // 之后玩家以 -2 倍原价买回，等于拿回这 2 倍点数。
+            if (!BlessingManager.Instance.HasAppliedDarkBoxPenalty())
+            {
+                BigInteger penaltyPoints = originalPrice * 2;
+                GameManager.Instance.AddPoints(-penaltyPoints);
+                BlessingManager.Instance.MarkDarkBoxPenaltyApplied();
+                Debug.Log($"暗箱操作生效：预先扣除 {penaltyPoints} 点数，商店出现【{darkBoxBlessing.blessingName}】" +
+                          $"（价格 {BlessingManager.Instance.GetDarkBoxPrice(darkBoxBlessing, priceMultiplier)}）");
+            }
 
-            // 以正常价格加入商店（持有一层纯粹容器时按容器价显示，与实扣一致；惩罚仍按原价 2 倍）
+            // 负价加入商店（买下时才结算返点，因此这里不能 ConsumeDarkBox）
             shopBlessings.Add(new ShopItem<BlessingData>(darkBoxBlessing,
                 BlessingManager.Instance.GetEffectiveBlessingPrice(darkBoxBlessing, priceMultiplier)));
 
-            // 消耗暗箱操作
-            BlessingManager.Instance.ConsumeDarkBox();
             darkBoxAdded = 1;
         }
         
@@ -592,17 +649,29 @@ public class ShopManager : MonoBehaviour
             }
         }
 
-        int remainingSlots = MaxBlessingCardCount - wishAdded - darkBoxAdded;//减去许愿币和暗箱操作占位
+        int remainingSlots = MaxBlessingCardCount - wishAdded - darkBoxAdded - yinYangAdded;//减去阴阳/许愿币/暗箱操作占位
+
+        // 阴阳已经强制放入一个"翻转"，本次生成不再从随机池里重复抽到它
+        if (yinYangAdded > 0)
+        {
+            BlessingData reverseForDedup = blessingLibrary.GetBlessingByType(BlessingData.BlessingType.Reverse);
+            if (reverseForDedup != null)
+                availableBlessings.RemoveAll(b => b != null && b.blessingId == reverseForDedup.blessingId);
+        }
+
+        // 祸星要占回刷新前的那个槽位，因此实际只需要再抽 remainingSlots - 1 个
+        int slotsToDraw = remainingSlots;
+        if (preservedDisasterStar != null) slotsToDraw = Mathf.Max(0, remainingSlots - 1);
 
         // 剔除上一次展示过的祝福：刷新时尽量换一批全新祝福（仅在可选池充足时执行，防止空槽位）
-        RemoveDisplayedBlessingsFromPool(availableBlessings, previouslyDisplayed, remainingSlots);
+        RemoveDisplayedBlessingsFromPool(availableBlessings, previouslyDisplayed, slotsToDraw);
 
         // 生成所有槽位（包括锁定的）。
         // 锁定槽位同样填充真实祝福数据，锁定状态由 UI 层通过 blessingCardCount 判断，
         // 这样解锁槽位后无需重新生成商品即可正常显示（与数字卡/公式卡行为一致）。
-        for (int i = 0; i < remainingSlots; i++)
+        for (int i = 0; i < slotsToDraw; i++)
         {
-            int slotIndex = i + wishAdded + darkBoxAdded;
+            int slotIndex = i + wishAdded + darkBoxAdded + yinYangAdded;
 
             // 从可用池中选择祝福
             if (availableBlessings.Count > 0)
@@ -621,8 +690,45 @@ public class ShopManager : MonoBehaviour
             }
         }
 
+        // 把刷新前的祸星插回原槽位（不覆盖许愿币/暗箱操作强制放入的祝福，只做插入）
+        if (preservedDisasterStar != null)
+        {
+            int insertAt = Mathf.Clamp(preservedDisasterSlot, 0, shopBlessings.Count);
+            shopBlessings.Insert(insertAt, CreateBlessingShopItem(preservedDisasterStar.cardData, priceMultiplier));
+            Debug.Log($"祸星生效：本次刷新保留【{preservedDisasterStar.cardData.blessingName}】（槽位 {insertAt} 不被刷新）");
+        }
+
         // 记录本次商店中 AlwaysRefresh 祝福的出现情况（出现 → 计数+1、未出现连击清零；未出现 → 连击+1）
         UpdateAlwaysRefreshAppearanceTracking();
+    }
+
+    /// <summary>
+    /// 在本次商店列表中找出"玩家可见且未售出"的祸星（刷新时要原地保留的那一个）。
+    /// 只认可见槽位（index &lt; blessingCardCount）：锁定槽位里的祝福玩家既看不到也买不到，
+    /// 没有"不被刷新"的意义。
+    /// </summary>
+    private ShopItem<BlessingData> FindDisplayedDisasterStar(out int slotIndex)
+    {
+        slotIndex = -1;
+        if (shopBlessings == null) return null;
+
+        int visibleSlots = blessingCardCount > 0
+            ? Mathf.Min(shopBlessings.Count, blessingCardCount)
+            : shopBlessings.Count;
+
+        for (int i = 0; i < visibleSlots; i++)
+        {
+            ShopItem<BlessingData> item = shopBlessings[i];
+            if (item == null || item.cardData == null || item.sold) continue;
+
+            if (item.cardData.blessingType == BlessingData.BlessingType.DisasterStar)
+            {
+                slotIndex = i;
+                return item;
+            }
+        }
+
+        return null;
     }
 
     /// <summary>
@@ -1026,7 +1132,7 @@ public class ShopManager : MonoBehaviour
         // 记录的重置时机在 OpenShop（新回合进入商店）中。
         GenerateNumberCards();
         GenerateFormulaCards();
-        GenerateBlessings();
+        GenerateBlessings(true);   // 祸星：主动刷新时原地保留
 
         // 刷新 UI
         UIManager.Instance.RefreshShopUI();
@@ -1050,7 +1156,33 @@ public class ShopManager : MonoBehaviour
         int currentRound = GameManager.Instance != null ? GameManager.Instance.currentRound : 1;
         BigInteger roundSquared = (BigInteger)currentRound * currentRound;
         BigInteger refreshMultiplier = BigInteger.Pow(2, shopRefreshCount); // shopRefreshCount=0时 2^0=1
-        return roundSquared * refreshMultiplier;
+        BigInteger baseCost = roundSquared * refreshMultiplier;
+
+        return ApplyRefreshDifficultyMultiplier(baseCost);
+    }
+
+    /// <summary>
+    /// 应用难度设置中的“商店刷新价格”系数：最终刷新费用 = 原价 × 该处倍率。
+    /// 倍率为 0.5 步进（1.0x~10.0x），用十分位整数做精确 BigInteger 运算并四舍五入，
+    /// 避免 float 误差在超大刷新费上被放大。
+    /// </summary>
+    private static BigInteger ApplyRefreshDifficultyMultiplier(BigInteger baseCost)
+    {
+        if (DataSavingManager.Instance == null)
+            return baseCost;
+
+        float multiplier = DataSavingManager.Instance.GetDifficultyMultiplier(DifficultySettingType.ShopRefreshPrice);
+        if (multiplier <= 0f)
+            return baseCost;
+
+        int tenths = Mathf.RoundToInt(multiplier * 10f); // 1.0x~10.0x → 10~100
+        if (tenths <= 0 || tenths == 10)
+            return baseCost; // 1.0x 不改变原价
+
+        // 四舍五入到整数点数
+        BigInteger scaled = baseCost * tenths;
+        BigInteger result = (scaled + 5) / 10;
+        return result > 0 ? result : 1;
     }
 
     /// <summary>
@@ -1351,7 +1483,6 @@ public class ShopManager : MonoBehaviour
         if (DataSavingManager.Instance != null)
         {
             multiplier *= DataSavingManager.Instance.GetDifficultyMultiplier(DifficultySettingType.NumberCardPrice);
-            multiplier *= DataSavingManager.Instance.GetDifficultyMultiplier(DifficultySettingType.ShopRefreshPrice);
         }
 
         // 眷顾/友情折扣/辩证主义等祝福价格修正（此前未接入，导致眷顾全程未生效）
@@ -1373,7 +1504,6 @@ public class ShopManager : MonoBehaviour
         if (DataSavingManager.Instance != null)
         {
             multiplier *= DataSavingManager.Instance.GetDifficultyMultiplier(DifficultySettingType.FormulaCardPrice);
-            multiplier *= DataSavingManager.Instance.GetDifficultyMultiplier(DifficultySettingType.ShopRefreshPrice);
         }
 
         // 眷顾/友情折扣/辩证主义等祝福价格修正
@@ -1395,7 +1525,6 @@ public class ShopManager : MonoBehaviour
         if (DataSavingManager.Instance != null)
         {
             multiplier *= DataSavingManager.Instance.GetDifficultyMultiplier(DifficultySettingType.BlessingPrice);
-            multiplier *= DataSavingManager.Instance.GetDifficultyMultiplier(DifficultySettingType.ShopRefreshPrice);
         }
 
         // 眷顾/友情折扣/辩证主义等祝福价格修正
@@ -1530,7 +1659,8 @@ public class ShopManager : MonoBehaviour
         }
 
         // 检查点数（预检查；实际扣费由 BlessingManager.TryBuyBlessing 统一执行，避免双重扣费）
-        if (GameManager.Instance.currentPoints < item.price)
+        // 负价（暗箱操作）不需要点数门槛：买入会返点。
+        if (item.price > 0 && GameManager.Instance.currentPoints < item.price)
         {
             Debug.Log("点数不足，无法购买祝福");
             return false;
@@ -1543,6 +1673,13 @@ public class ShopManager : MonoBehaviour
             {
                 return false;
             }
+        }
+
+        // 暗箱操作：买下的正是被锁定为负价的目标祝福 → 本次暗箱操作结束
+        if (BlessingManager.Instance != null && BlessingManager.Instance.IsDarkBoxPriceActive(item.cardData))
+        {
+            BlessingManager.Instance.ConsumeDarkBox();
+            Debug.Log($"暗箱操作已结算：{item.cardData.blessingName} 按负价买回");
         }
 
         // 记录本回合已购买
@@ -1824,18 +1961,30 @@ public class ShopManager : MonoBehaviour
         foreach (var item in shopNumberCards)
         {
             SavedShopNumberItem s = new SavedShopNumberItem();
+            s.partA = new SavedNumberComponent();
+            s.partB = new SavedNumberComponent();
+
             if (item != null && item.cardData != null && item.cardData.cardData != null)
             {
-                s.card = item.cardData.cardData.name;
-                s.valueA = item.cardData.currentA;
-                s.valueB = item.cardData.currentB;
-                s.diceSidesA = item.cardData.currentDiceSidesA;
-                s.diceSidesB = item.cardData.currentDiceSidesB;
+                SavedNumberCard snapshot = RunSaveManager.CaptureNumberCard(item.cardData);
+                s.card = snapshot.card;
+                s.cardName = snapshot.cardName;
+                s.logicalType = snapshot.logicalType;
+                s.layoutType = snapshot.layoutType;
+                s.hasPartB = snapshot.hasPartB;
+                s.partA = snapshot.partA;
+                s.partB = snapshot.partB;
+                s.valueA = snapshot.valueA;
+                s.valueB = snapshot.valueB;
+                s.diceSidesA = snapshot.diceSidesA;
+                s.diceSidesB = snapshot.diceSidesB;
             }
             else
             {
                 s.card = "";
+                s.cardName = "";
             }
+
             s.price = item != null ? item.price.ToString() : "0";
             s.sold = item != null && item.sold;
             d.shopNumberCards.Add(s);
@@ -1845,7 +1994,11 @@ public class ShopManager : MonoBehaviour
         foreach (var item in shopFormulaCards)
         {
             SavedShopFormulaItem s = new SavedShopFormulaItem();
-            s.card = item != null && item.cardData != null ? item.cardData.name : "";
+            FormulaCardData formula = item != null ? item.cardData : null;
+            s.card = formula != null ? formula.name : "";
+            s.formulaId = formula != null ? formula.FormulaCardId : 0;
+            s.pattern = formula != null ? formula.Pattern : "";
+            s.requiredCount = formula != null ? formula.RequiredCount : 0;
             s.price = item != null ? item.price.ToString() : "0";
             s.sold = item != null && item.sold;
             d.shopFormulaCards.Add(s);
@@ -1901,25 +2054,36 @@ public class ShopManager : MonoBehaviour
         shopNumberCards.Clear();
         foreach (SavedShopNumberItem s in d.shopNumberCards)
         {
-            if (string.IsNullOrEmpty(s.card))
+            if (s == null) continue;
+
+            bool emptySlot = string.IsNullOrEmpty(s.card) && string.IsNullOrEmpty(s.cardName);
+            if (emptySlot)
             {
                 shopNumberCards.Add(new ShopItem<NumberCardInstance>(null, 0));
                 continue;
             }
 
-            NumberCardData data = RunSaveManager.FindNumberCardData(s.card);
-            if (data == null)
+            // 商店商品同样按结构快照重建：卡库里的卡是运行时对象（SO.name 为空），
+            // 按资产名解析会直接失败。
+            SavedNumberCard snapshot = new SavedNumberCard();
+            snapshot.card = s.card;
+            snapshot.cardName = s.cardName;
+            snapshot.logicalType = s.logicalType;
+            snapshot.layoutType = s.layoutType;
+            snapshot.hasPartB = s.hasPartB;
+            snapshot.partA = s.partA;
+            snapshot.partB = s.partB;
+            snapshot.valueA = s.valueA;
+            snapshot.valueB = s.valueB;
+            snapshot.diceSidesA = s.diceSidesA;
+            snapshot.diceSidesB = s.diceSidesB;
+
+            NumberCardInstance instance = RunSaveManager.BuildNumberCardInstance(snapshot);
+            if (instance == null)
             {
-                Debug.LogError($"[RunSave] 商店数字卡资产不存在：{s.card}");
+                Debug.LogError($"[RunSave] 商店数字卡结构无法重建：{s.cardName}");
                 return false;
             }
-
-            data.layoutType = InferLayoutType(data);
-            NumberCardInstance instance = new NumberCardInstance(data);
-            instance.currentA = s.valueA;
-            instance.currentB = s.valueB;
-            instance.currentDiceSidesA = s.diceSidesA;
-            instance.currentDiceSidesB = s.diceSidesB;
 
             ShopItem<NumberCardInstance> item = new ShopItem<NumberCardInstance>(instance, 0);
             item.price = SavingData.StringToBigInteger(s.price);
@@ -1931,16 +2095,24 @@ public class ShopManager : MonoBehaviour
         shopFormulaCards.Clear();
         foreach (SavedShopFormulaItem s in d.shopFormulaCards)
         {
-            if (string.IsNullOrEmpty(s.card))
+            if (s == null) continue;
+
+            if (string.IsNullOrEmpty(s.card) && string.IsNullOrEmpty(s.pattern))
             {
                 shopFormulaCards.Add(new ShopItem<FormulaCardData>(null, 0));
                 continue;
             }
 
-            FormulaCardData data = RunSaveManager.FindFormulaCardData(s.card);
+            SavedFormulaCard snapshot = new SavedFormulaCard();
+            snapshot.name = s.card;
+            snapshot.id = s.formulaId;
+            snapshot.pattern = s.pattern;
+            snapshot.requiredCount = s.requiredCount;
+
+            FormulaCardData data = RunSaveManager.ResolveFormulaCard(snapshot);
             if (data == null)
             {
-                Debug.LogError($"[RunSave] 商店填空卡资产不存在：{s.card}");
+                Debug.LogError($"[RunSave] 商店填空卡无法解析：id={s.formulaId} pattern={s.pattern}");
                 return false;
             }
 
@@ -2019,6 +2191,8 @@ public class ShopManager : MonoBehaviour
         // 友情折扣/眷顾等祝福购买后会立即改变价格乘数：重算当前商店商品价格，
         // 使商店价格在购买后立刻跟着变化（调用方随后的 RefreshShopUI 会显示新价格）。
         RefreshShopPrices();
+        // 「商店刷新价格」倍率也会影响刷新费本身，改动后同步刷新费用文本
+        InitializeRefreshCost();
     }
 
     /// <summary>
@@ -2034,7 +2208,7 @@ public class ShopManager : MonoBehaviour
             foreach (var item in shopNumberCards)
             {
                 if (item == null || item.cardData == null || item.cardData.cardData == null) continue;
-                item.price = (long)(item.cardData.GetNumberCardPrice(item.cardData.cardData) * numberMultiplier);
+                item.price = ScalePriceSaturated(item.cardData.GetNumberCardPrice(item.cardData.cardData), numberMultiplier);
             }
         }
 
@@ -2045,7 +2219,7 @@ public class ShopManager : MonoBehaviour
             foreach (var item in shopFormulaCards)
             {
                 if (item == null || item.cardData == null) continue;
-                item.price = (long)(item.cardData.CardPrice * formulaMultiplier);
+                item.price = ScalePriceSaturated(item.cardData.CardPrice, formulaMultiplier);
             }
         }
 

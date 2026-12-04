@@ -10,7 +10,7 @@ MonoBehaviour:
   m_Enabled: 1
   m_EditorHideFlags: 0
   m_Script: {fileID: 11500000, guid: 56b1e2f934b6fe543bb677f86e8aad86, type: 3}
-  m_Name: "12\u8001\U0001F4B0\u5343"
+  m_Name: "12\u8001\u5343"
   m_EditorClassIdentifier: 
   blessingId: 12
   blessingName: "\u8001\u5343"

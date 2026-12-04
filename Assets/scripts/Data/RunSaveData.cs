@@ -6,16 +6,24 @@ using System.Collections.Generic;
 /// 全部使用 JsonUtility 可序列化的扁平字段：
 ///  - BigInteger 一律转 string 存储（与 SavingData 同一口径）
 ///  - Dictionary 一律转 List&lt;SavedIntPair&gt; 存储
-///  - 卡牌资产以 ScriptableObject.name（资产文件名，全局唯一）作为持久化标识
+///
+/// 【v2 卡牌持久化口径】
+///   NumberCardLibrary / FormulaLibrary 里的卡**全部**是运行时 ScriptableObject.CreateInstance
+///   生成的（CreatePreset / CreateCard 都不设 SO.name），SO.name 恒为空字符串；
+///   "狂赌之渊 / 赌具升级"还会再克隆出新的运行时卡。v1 用 SO.name 当唯一标识，
+///   于是玩家一旦买到库卡，存档里就写入空标识，读取时被判"资产不存在"→ 整份存档作废
+///   （表现为"继续游戏"按钮消失，只能重开）。
+///   v2 起每张卡都把**结构本身**写进存档（显示名 / 逻辑类型 / 布局 / 两个数字组件 /
+///   实例动态数值），读取时按快照重建，不再依赖资产名或资产是否已加载。
 /// </summary>
 [System.Serializable]
 public class RunSaveData
 {
     // ============ 头部 ============
-    /// 存档格式版本（结构不兼容时递增，旧档校验失败作废）
+    /// <summary>存档格式版本（结构不兼容时递增，旧档校验失败作废）</summary>
     public int saveVersion;
 
-    /// 保存时的场景状态：0=游戏界面(未结算) 1=商店界面 2=已点击结算、动画期间退出
+    /// <summary>保存时的场景状态：0=游戏界面(未结算) 1=商店界面 2=已点击结算、动画期间退出</summary>
     public int sceneState;
 
     // ============ 全局进度 ============
@@ -23,20 +31,20 @@ public class RunSaveData
     public bool isInvolutionMode;     // 内卷模式（静态标记，必须保存）
     public bool isEndlessMode;        // 无尽模式（静态标记，必须保存）
 
-    /// 当前点数（BigInteger 字符串）
+    /// <summary>当前点数（BigInteger 字符串）</summary>
     public string currentPoints;
-    /// 防作弊冗余：currentPoints 的异或掩码副本，加载时交叉比对
+    /// <summary>防作弊冗余：currentPoints 的异或掩码副本，加载时交叉比对</summary>
     public string pointsShadow;
 
     public int currentRound;
     public string stageRequirement;
 
-    /// 本局统计数据（用于通关时写入历史纪录）
+    /// <summary>本局统计数据（用于通关时写入历史纪录）</summary>
     public string roundMaxNumberCardValue;
     public long roundMaxMultiplier;
     public string roundMaxCalculationValue;
 
-    /// 经验主义祝福引用的"上一回合最大数字卡"（库存索引，-1 表示无）
+    /// <summary>经验主义祝福引用的"上一回合最大数字卡"（库存索引，-1 表示无）</summary>
     public int lastRoundMaxInventoryIndex = -1;
 
     // 难度开关（DifficultySettingsManager 的静态标记）
@@ -44,28 +52,28 @@ public class RunSaveData
     public bool diffHigherCost;
 
     // ============ 玩家库存 ============
-    /// 拥有的数字卡实例（含实例级动态数值 currentA/currentB/骰子面数）
+    /// <summary>拥有的数字卡实例（含结构快照与实例级动态数值）</summary>
     public List<SavedNumberCard> numberCards = new List<SavedNumberCard>();
-    /// 拥有的填空卡（资产名列表，顺序即购买顺序）
-    public List<string> formulaCards = new List<string>();
+    /// <summary>拥有的填空卡（结构快照，顺序即购买顺序）</summary>
+    public List<SavedFormulaCard> formulaCards = new List<SavedFormulaCard>();
 
     // ============ 手牌 / 公式区 ============
-    /// 本回合手牌（库存索引列表；商店状态时为上一回合的手牌，照常保存）
+    /// <summary>本回合手牌（库存索引列表；商店状态时为上一回合的手牌，照常保存）</summary>
     public List<int> handInventoryIndices = new List<int>();
-    /// 当前公式卡资产名（空串表示无）
-    public string currentFormulaCard = "";
-    /// 公式槽位 → 手牌索引（-1 = 空）
+    /// <summary>当前公式卡结构快照（name/id/pattern 全空 = 未选公式卡）</summary>
+    public SavedFormulaCard currentFormula = new SavedFormulaCard();
+    /// <summary>公式槽位 → 手牌索引（-1 = 空）</summary>
     public List<int> selectedSlotHandIndices = new List<int>();
-    /// 嗜赌如命/爱财如命的本回合抽卡标记
+    /// <summary>嗜赌如命/爱财如命的本回合抽卡标记</summary>
     public bool drewDiceCardThisRound;
     public bool drewGoldenCardThisRound;
-    /// 慈爱星"已应用计数"（CardManager 私有镜像）
+    /// <summary>慈爱星"已应用计数"（CardManager 私有镜像）</summary>
     public int lastAppliedCompassionStarCount;
 
     // ============ 祝福系统 ============
-    /// 拥有的祝福：id → 层数（按获得顺序保存）
+    /// <summary>拥有的祝福：id → 层数（按获得顺序保存）</summary>
     public List<SavedIntPair> ownedBlessings = new List<SavedIntPair>();
-    /// 永久购买记录（NeverRefresh 判定用）
+    /// <summary>永久购买记录（NeverRefresh 判定用）</summary>
     public List<int> blessingsEverPurchased = new List<int>();
 
     // —— 累积效果数值（购买时叠加，无法由祝福列表重新推导，必须原样保存）——
@@ -83,6 +91,8 @@ public class RunSaveData
     public int wishCoinPurchaseCount;
     public int nihilismCount;
     public int darkBoxPurchaseCount;
+    /// <summary>暗箱操作的 2 倍扣点是否已执行（目标祝福跨刷新留在商店里时只扣一次）</summary>
+    public bool darkBoxPenaltyApplied;
     public int pureVesselPendingCharges;
     public bool hasLeadingCharge;
     public bool hasGambleToWin;
@@ -137,11 +147,11 @@ public class RunSaveData
     public long risingUpStepbyStepBonus;
     public int eightWaysToWealth;
 
-    /// 许愿币目标祝福 id（0 = 无）
+    /// <summary>许愿币目标祝福 id（0 = 无）</summary>
     public int wishCoinTargetBlessingId;
-    /// 暗箱操作目标祝福 id（0 = 无）
+    /// <summary>暗箱操作目标祝福 id（0 = 无）</summary>
     public int darkBoxTargetBlessingId;
-    /// 好事成双"上一个可叠加祝福"id（0 = 无）
+    /// <summary>好事成双"上一个可叠加祝福"id（0 = 无）</summary>
     public int lastObtainedStackableBlessingId;
 
     // ============ 商店 ============
@@ -156,31 +166,62 @@ public class RunSaveData
     public int formulaSlotUnlockTimes;
     public int blessingSlotUnlockTimes;
 
-    /// 本次刷新出的商品（含 sold 标记与当时锁定的价格 → 满足"商店退出保留本次商品"）
+    /// <summary>本次刷新出的商品（含 sold 标记与当时锁定的价格 → 满足"商店退出保留本次商品"）</summary>
     public List<SavedShopNumberItem> shopNumberCards = new List<SavedShopNumberItem>();
     public List<SavedShopFormulaItem> shopFormulaCards = new List<SavedShopFormulaItem>();
     public List<SavedShopBlessingItem> shopBlessings = new List<SavedShopBlessingItem>();
 
-    /// AlwaysRefresh 保底权重统计（private 字典，随局保存）
+    /// <summary>AlwaysRefresh 保底权重统计（private 字典，随局保存）</summary>
     public List<SavedIntPair> alwaysRefreshMissStreak = new List<SavedIntPair>();
     public List<SavedIntPair> alwaysRefreshAppearanceCount = new List<SavedIntPair>();
-    /// 本回合已购买祝福（CurrentRoundOnly 排除用）
+    /// <summary>本回合已购买祝福（CurrentRoundOnly 排除用）</summary>
     public List<int> currentRoundPurchasedBlessings = new List<int>();
-    /// 本商店访问中被排除的祝福（祸星）
+    /// <summary>本商店访问中被排除的祝福（祸星）</summary>
     public List<int> blessingsExcludedFromRefresh = new List<int>();
 }
 
 // ==================== 子结构 ====================
 
-/// <summary>数字卡实例快照（库存与商店通用）</summary>
+/// <summary>单个数字组件快照（骰子/递增/黄金/基础数值/面数）</summary>
+[System.Serializable]
+public class SavedNumberComponent
+{
+    public bool isDice;
+    public bool isIncremental;
+    public bool isGolden;
+    public int value;
+    public int diceSides;
+}
+
+/// <summary>数字卡结构快照（库存与商店通用）：
+/// 结构字段用于重建卡面，valueA/valueB/diceSidesA/diceSidesB 是实例级动态数值。</summary>
 [System.Serializable]
 public class SavedNumberCard
 {
-    public string card;       // NumberCardData 资产名（SO.name）
+    public string card;       // 来源资产名（可为空：卡库/克隆卡都是运行时对象）
+    public string cardName;   // 显示名（cardData.cardName）
+    public int logicalType;   // NumberCardData.LogicalType
+    public int layoutType;    // NumberCardLayoutType
+    public bool hasPartB;
+    public SavedNumberComponent partA = new SavedNumberComponent();
+    public SavedNumberComponent partB = new SavedNumberComponent();
+
     public int valueA;        // 实例 currentA
     public int valueB;        // 实例 currentB
-    public int diceSidesA;    // 实例 currentDiceSidesA（赌场专员升级后可能高于库值）
+    public int diceSidesA;    // 实例 currentDiceSidesA（赌场专员/赌具升级后可能高于库值）
     public int diceSidesB;    // 实例 currentDiceSidesB
+}
+
+/// <summary>填空卡结构快照：id 为卡库内 FormulaCardId，name 为资产名（两者至少一个可解析）；
+/// pattern/requiredCount/price 作为卡库被改动时的重建兜底。</summary>
+[System.Serializable]
+public class SavedFormulaCard
+{
+    public string name;
+    public int id;
+    public string pattern;
+    public int requiredCount;
+    public long price;
 }
 
 [System.Serializable]
@@ -196,11 +237,19 @@ public class SavedIntPair
 [System.Serializable]
 public class SavedShopNumberItem
 {
-    public string card;
+    public string card;       // 来源资产名（可为空）
+    public string cardName;
+    public int logicalType;
+    public int layoutType;
+    public bool hasPartB;
+    public SavedNumberComponent partA = new SavedNumberComponent();
+    public SavedNumberComponent partB = new SavedNumberComponent();
+
     public int valueA;
     public int valueB;
     public int diceSidesA;
     public int diceSidesB;
+
     public string price = "0";   // BigInteger
     public bool sold;
 }
@@ -208,7 +257,10 @@ public class SavedShopNumberItem
 [System.Serializable]
 public class SavedShopFormulaItem
 {
-    public string card;          // FormulaCardData 资产名
+    public string card;          // 资产名（可为空）
+    public int formulaId;        // 卡库内 FormulaCardId
+    public string pattern;       // 兜底重建用
+    public int requiredCount;
     public string price = "0";
     public bool sold;
 }

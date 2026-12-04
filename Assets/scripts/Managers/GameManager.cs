@@ -258,6 +258,11 @@ public class GameManager : MonoBehaviour
 
         ChangeState(GameState.PlayerTurn);
         StartPlayerTurn();
+
+        // 进入无尽本身就是一次进度跃迁（回合→61），立刻落盘：
+        // 否则"刚进无尽就退出/失败"会退回到进入无尽前的存档（第60回合商店）。
+        RunSaveManager.SaveRun();
+
         UIManager.Instance.RefreshGameUI();
     }
 
@@ -1232,6 +1237,8 @@ public class GameManager : MonoBehaviour
                 UIManager.Instance.ShowPanel(UIManager.Instance.startMenuPanel);
                 // 按局内存档是否存在，显示/隐藏“继续游戏”按钮
                 UIManager.Instance.UpdateContinueGameButton();
+                // 按解锁状态显示/隐藏内卷模式的锁图标
+                UIManager.Instance.UpdateInvolutionLock();
                 Debug.Log("进入主菜单界面");
                 break;
 
@@ -1253,6 +1260,19 @@ public class GameManager : MonoBehaviour
     public bool HasContinueSave()
     {
         return RunSaveManager.HasValidSave();
+    }
+
+    /// <summary>
+    /// 内卷模式是否已解锁：普通模式通关过至少一次。
+    /// 统计口径为 accomplishTimes（每次通关 +1）；内卷模式本身要解锁后才能玩，
+    /// 因此首次通关必然发生在普通模式。
+    /// </summary>
+    public bool IsInvolutionUnlocked()
+    {
+        if (DataSavingManager.Instance == null) return false;
+        // 主菜单显示可能早于 DataSavingManager.Start 的磁盘加载，这里主动补一次
+        DataSavingManager.Instance.EnsureLoaded();
+        return DataSavingManager.Instance.GetAccomplishTimes() > 0;
     }
 
     /// <summary>主菜单"继续游戏"按钮入口（Inspector 绑定用）</summary>

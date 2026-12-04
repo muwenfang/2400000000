@@ -53,6 +53,8 @@ public class FormulaCardLibrary : ScriptableObject
     FormulaCardData CreateCard(string pattern, int requiredCount, int id, long price)
     {
         FormulaCardData card = ScriptableObject.CreateInstance<FormulaCardData>();
+        // 运行时卡必须有稳定名字，否则图鉴按 SO.name 认身份时会丢失（空名字一律跳过）
+        card.name = "formula_" + id.ToString();
         card.Pattern = pattern;
         card.Name = pattern;
         card.RequiredCount = requiredCount;

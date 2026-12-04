@@ -20,6 +20,12 @@ using UnityEngine;
 ///    不受"重置玩家数据"、开新局、胜负结算影响（图鉴永不重置）。
 ///
 /// 未解锁条目由 UI 显示上锁图标与"未解锁"。
+///
+/// 身份（codex key）规则——列表、解锁、查询三处必须共用同一函数：
+///  · 有 SO.name（Assets 里的 .asset）→ 直接用资产名，与旧存档完全兼容；
+///  · 运行时 CreateInstance 出来的卡（克隆、存档重建、运行时卡库）→ 数字卡用
+///    「逻辑类型 + 组件结构指纹」（#num:...），公式卡用「#id」。
+///    这样"没有资产名"不再等于"不入图鉴"，也不会出现列表有条目却永远点不亮。
 /// </summary>
 public static class CardCodexManager
 {
@@ -212,46 +218,93 @@ public static class CardCodexManager
 
     #region 解锁（由各"获得"入口调用）
 
-    /// <summary>解锁一张数字卡（按资产名记录）。返回 true 表示本次才解锁</summary>
+    /// <summary>解锁一张数字卡。返回 true 表示本次才解锁</summary>
     public static bool UnlockNumberCard(NumberCardData card)
     {
-        string assetName = SafeGetAssetName(card, "数字卡");
-        if (assetName == null) return false;
+        string codexKey = GetNumberCardCodexKey(card);
+        if (string.IsNullOrEmpty(codexKey)) return false;
 
-        return ApplyUnlock(delegate (CardCodexProgress p) { return p.UnlockNumberCard(assetName); });
+        return ApplyUnlock(delegate (CardCodexProgress p) { return p.UnlockNumberCard(codexKey); });
     }
 
-    /// <summary>解锁一张公式卡（按资产名记录）。返回 true 表示本次才解锁</summary>
+    /// <summary>解锁一张公式卡。返回 true 表示本次才解锁</summary>
     public static bool UnlockFormulaCard(FormulaCardData card)
     {
-        string assetName = SafeGetAssetName(card, "公式卡");
-        if (assetName == null) return false;
+        string codexKey = GetFormulaCardCodexKey(card);
+        if (string.IsNullOrEmpty(codexKey)) return false;
 
-        return ApplyUnlock(delegate (CardCodexProgress p) { return p.UnlockFormulaCard(assetName); });
+        return ApplyUnlock(delegate (CardCodexProgress p) { return p.UnlockFormulaCard(codexKey); });
+    }
+
+    #endregion
+
+    #region 图鉴身份（codex key）
+
+    /// <summary>
+    /// 数字卡的图鉴身份：
+    ///  1. 有资产名（正常 .asset）→ 直接用资产名，与旧存档的 key 完全一致；
+    ///  2. 运行时 CreateInstance 出来的卡（狂赌之渊/赌具升级克隆、存档重建、卡库运行时生成）
+    ///     没有资产名 → 用「逻辑类型 + 两个组件的结构指纹」当 key。
+    /// 关键点：图鉴列表与解锁必须用同一个函数，否则会出现"列表里有这张卡但永远点不亮"。
+    /// </summary>
+    public static string GetNumberCardCodexKey(NumberCardData card)
+    {
+        if (card == null) return null;
+
+        string assetName = SafeReadName(card);
+        if (!string.IsNullOrEmpty(assetName)) return assetName;
+
+        return BuildNumberCardStructuralKey(card.logicalType, card.partA, card.partB);
     }
 
     /// <summary>
-    /// 取资产名作为图鉴身份。
-    /// 图鉴只是附加记录：取不到名字（运行时临时对象、离线回归环境）就静默跳过解锁，
-    /// 绝不能因为图鉴出错而让"获得卡牌"这条主流程抛异常。
+    /// 结构指纹（纯函数，可离线回归）：同一张卡的同一结构 → 同一 key。
+    /// 不使用 cardName：它本身有重复（如 123/124、118/120），不能当唯一标识。
     /// </summary>
-    private static string SafeGetAssetName(UnityEngine.Object asset, string kindLabel, bool logIfMissing = true)
+    public static string BuildNumberCardStructuralKey(NumberCardData.LogicalType logicalType,
+        NumberComponent a, NumberComponent b)
+    {
+        return "#num:" + (int)logicalType + ":" + DescribeComponent(a) + "/" + DescribeComponent(b);
+    }
+
+    /// <summary>组件描述：类型 + 数值 + 黄金标记 + 骰子面数（只用于拼 key，不参与运算）</summary>
+    private static string DescribeComponent(NumberComponent c)
+    {
+        if (c == null) return "-";
+
+        string kind = c.isDice ? "d" : (c.isIncremental ? "i" : "v");
+        string golden = c.isGolden ? "g" : "";
+        string sides = c.isDice ? "s" + c.diceSides : "";
+        return kind + c.value + golden + sides;
+    }
+
+    /// <summary>公式卡的图鉴身份：有资产名用资产名，运行时对象退化为 "#id"（与列表旧口径一致）</summary>
+    public static string GetFormulaCardCodexKey(FormulaCardData card)
+    {
+        if (card == null) return null;
+
+        string assetName = SafeReadName(card);
+        if (!string.IsNullOrEmpty(assetName)) return assetName;
+
+        return "#" + card.FormulaCardId.ToString();
+    }
+
+    /// <summary>
+    /// 读取资产名。图鉴只是附加记录：受限环境（离线回归）下访问 name 可能抛异常，
+    /// 这里兜住异常并返回 null，交给结构指纹兜底，绝不让"获得卡牌"主流程中断。
+    /// </summary>
+    private static string SafeReadName(UnityEngine.Object asset)
     {
         if (asset == null) return null;
 
         try
         {
-            string assetName = asset.name;
-            if (!string.IsNullOrEmpty(assetName)) return assetName;
+            return asset.name;
         }
         catch (Exception)
         {
-            // 落到下面的日志分支
+            return null;
         }
-
-        if (logIfMissing)
-            TryLogWarning($"[图鉴] {kindLabel}没有可用的资产名（运行时临时创建的对象不入图鉴），已跳过。");
-        return null;
     }
 
     /// <summary>解锁一个祝福（按 blessingId 记录）。返回 true 表示本次才解锁</summary>
@@ -281,16 +334,16 @@ public static class CardCodexManager
 
     public static bool IsNumberCardUnlocked(NumberCardData card)
     {
-        string assetName = SafeGetAssetName(card, "数字卡", false);
-        if (assetName == null) return false;
-        return Progress.IsNumberCardUnlocked(assetName);
+        string codexKey = GetNumberCardCodexKey(card);
+        if (codexKey == null) return false;
+        return Progress.IsNumberCardUnlocked(codexKey);
     }
 
     public static bool IsFormulaCardUnlocked(FormulaCardData card)
     {
-        string assetName = SafeGetAssetName(card, "公式卡", false);
-        if (assetName == null) return false;
-        return Progress.IsFormulaCardUnlocked(assetName);
+        string codexKey = GetFormulaCardCodexKey(card);
+        if (codexKey == null) return false;
+        return Progress.IsFormulaCardUnlocked(codexKey);
     }
 
     public static bool IsBlessingUnlocked(BlessingData blessing)
@@ -330,16 +383,18 @@ public static class CardCodexManager
             // partA 缺失的资产属于未配置完整的卡（买不到、也显示不出卡面），不进图鉴
             if (card.partA == null) continue;
 
-            string assetName = card.name;
-            // 运行时 CreateInstance 出来的临时资产没有资产名，无法作为图鉴身份，跳过
-            if (string.IsNullOrEmpty(assetName)) continue;
-            if (!seen.Add(assetName)) continue;
+            // 用统一的 codex key 去重：有资产名用资产名，运行时卡用结构指纹。
+            // 不能因为"运行时对象没有 name"就跳过——那会让图鉴缺条目、
+            // 且与 UnlockNumberCard 的口径不一致（列表里有、却永远点不亮）。
+            string codexKey = GetNumberCardCodexKey(card);
+            if (string.IsNullOrEmpty(codexKey)) continue;
+            if (!seen.Add(codexKey)) continue;
 
             entries.Add(new NumberCardSortEntry
             {
                 card = card,
-                assetName = assetName,
-                sortId = ParseNumberCardSortId(assetName)
+                assetName = codexKey,
+                sortId = ParseNumberCardSortId(codexKey)
             });
         }
 
@@ -373,11 +428,9 @@ public static class CardCodexManager
             FormulaCardData card = library.allCards[i];
             if (card == null) continue;
 
-            string assetName = card.name;
-            // 兜底身份：资产名缺失时用 id 拼一个，避免所有无名卡被当成同一张
-            string key = string.IsNullOrEmpty(assetName)
-                ? "#" + card.FormulaCardId.ToString()
-                : assetName;
+            // 统一身份：有资产名用资产名，运行时卡退化为 "#id"（与解锁口径一致）
+            string key = GetFormulaCardCodexKey(card);
+            if (string.IsNullOrEmpty(key)) continue;
             if (!seen.Add(key)) continue;
 
             entries.Add(new FormulaCardSortEntry
@@ -483,8 +536,20 @@ public static class CardCodexManager
     {
         if (string.IsNullOrEmpty(assetName)) return int.MaxValue;
 
+        string trimmed = assetName.Trim();
+
         int value;
-        if (int.TryParse(assetName.Trim(), out value)) return value;
+        if (int.TryParse(trimmed, out value)) return value;
+
+        // 运行时卡库（NumberCardLibrary.InitializeDefaultCards）生成的卡名形如 "num_12"，
+        // 与 Assets 里的 "012" 是同一编号体系；不解析前缀会让它们全部排到末尾、顺序错乱。
+        const string RuntimePrefix = "num_";
+        if (trimmed.StartsWith(RuntimePrefix, StringComparison.Ordinal) &&
+            int.TryParse(trimmed.Substring(RuntimePrefix.Length), out value))
+        {
+            return value;
+        }
+
         return int.MaxValue;
     }
 

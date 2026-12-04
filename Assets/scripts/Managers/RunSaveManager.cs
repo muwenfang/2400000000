@@ -21,7 +21,12 @@ using UnityEngine;
 /// </summary>
 public static class RunSaveManager
 {
-    private const int SaveVersion = 1;
+    /// <summary>
+    /// 存档结构版本。
+    /// v1：卡牌以 SO.name 作唯一标识（运行时卡库的 name 恒为空 → 买到库卡后整档作废）。
+    /// v2：卡牌改为结构快照，自包含重建（见 RunSaveData 顶部说明）。
+    /// </summary>
+    private const int SaveVersion = 2;
 
     /// <summary>存档文件名（保存在 Application.persistentDataPath）</summary>
     private const string SaveFileName = "runsave.dat";
@@ -60,32 +65,41 @@ public static class RunSaveManager
         GameManager gm = GameManager.Instance;
         if (gm == null) return;
 
-        switch (gm.currentState)
+        // 保存链路任何一步异常都不能让"退出流程"整个崩掉：
+        // 异常时保持旧档不动（总比丢档后无处继续强）。
+        try
         {
-            case GameManager.GameState.PlayerTurn:
-                WriteFile(BuildSnapshot(0));
-                break;
-
-            case GameManager.GameState.Shop:
-                WriteFile(BuildSnapshot(1));
-                break;
-
-            case GameManager.GameState.Calculation:
-                // 优先使用结算检查点（骰子已定格）；检查点缺失（极早期的同帧退出）时
-                // 退化为普通未结算存档，下一回合重新抽卡。
-                if (settlementCheckpoint != null)
-                {
-                    WriteFile(settlementCheckpoint);
-                }
-                else
-                {
+            switch (gm.currentState)
+            {
+                case GameManager.GameState.PlayerTurn:
                     WriteFile(BuildSnapshot(0));
-                }
-                break;
+                    break;
 
-            default:
-                // MainMenu / GameOver / GameLose：无进行中的局，不保存
-                break;
+                case GameManager.GameState.Shop:
+                    WriteFile(BuildSnapshot(1));
+                    break;
+
+                case GameManager.GameState.Calculation:
+                    // 优先使用结算检查点（骰子已定格）；检查点缺失（极早期的同帧退出）时
+                    // 退化为普通未结算存档，下一回合重新抽卡。
+                    if (settlementCheckpoint != null)
+                    {
+                        WriteFile(settlementCheckpoint);
+                    }
+                    else
+                    {
+                        WriteFile(BuildSnapshot(0));
+                    }
+                    break;
+
+                default:
+                    // MainMenu / GameOver / GameLose：无进行中的局，不保存
+                    break;
+            }
+        }
+        catch (Exception e)
+        {
+            Debug.LogError($"[RunSave] 保存局内进度异常，本次未写档（旧档保留）：{e.Message}\n{e.StackTrace}");
         }
     }
 
@@ -186,6 +200,15 @@ public static class RunSaveManager
     {
         // 资产索引可能因编辑器热重载/新加载资产而失效，保存前重建一次
         InvalidateAssetIndex();
+
+        // 任何管理器缺席都说明快照会不完整（重进必坏档）——此时保留旧档、不覆盖。
+        if (PlayerCardInventory.Instance == null || CardManager.Instance == null ||
+            GameManager.Instance == null || BlessingManager.Instance == null ||
+            ShopManager.Instance == null)
+        {
+            Debug.LogError("[RunSave] 管理器未就绪，本次不写档（旧档保留）");
+            return null;
+        }
 
         RunSaveData d = new RunSaveData();
         d.saveVersion = SaveVersion;
@@ -363,6 +386,187 @@ public static class RunSaveManager
                 return pc;
             }
         }
+        return null;
+    }
+
+    #endregion
+
+    #region 卡牌快照 / 重建（v2：结构自包含，不依赖资产名）
+
+    /// <summary>把数字卡实例抓成结构快照（结构 + 实例动态数值）</summary>
+    public static SavedNumberCard CaptureNumberCard(NumberCardInstance instance)
+    {
+        SavedNumberCard s = new SavedNumberCard();
+        s.partA = new SavedNumberComponent();
+        s.partB = new SavedNumberComponent();
+
+        if (instance == null)
+        {
+            s.card = "";
+            s.cardName = "";
+            return s;
+        }
+
+        NumberCardData data = instance.cardData;
+        if (data != null)
+        {
+            // 存图鉴身份（有资产名用资产名，运行时卡用结构指纹）：
+            // 恢复时写回 SO.name，图鉴 key 与保存前严格一致，不会因"无名"而丢失收录。
+            s.card = CardCodexManager.GetNumberCardCodexKey(data) ?? "";
+            s.cardName = data.cardName;
+            s.logicalType = (int)data.logicalType;
+            s.layoutType = (int)data.layoutType;
+            s.hasPartB = data.partB != null;
+            s.partA = CaptureComponent(data.partA);
+            s.partB = CaptureComponent(data.partB);
+        }
+        else
+        {
+            s.card = "";
+            s.cardName = "";
+        }
+
+        s.valueA = instance.currentA;
+        s.valueB = instance.currentB;
+        s.diceSidesA = instance.currentDiceSidesA;
+        s.diceSidesB = instance.currentDiceSidesB;
+        return s;
+    }
+
+    /// <summary>
+    /// 按结构快照重建 NumberCardData。
+    /// 一律 CreateInstance 生成实例专属副本：既不依赖卡库/资产名，
+    /// 也不会影响商店里共享的库资产。
+    /// </summary>
+    public static NumberCardData BuildNumberCardData(SavedNumberCard s)
+    {
+        if (s == null) return null;
+
+        NumberCardData data = ScriptableObject.CreateInstance<NumberCardData>();
+        // 保留原始身份（资产名或结构指纹），图鉴 key 与保存前口径一致
+        data.name = string.IsNullOrEmpty(s.card) ? "" : s.card;
+        // 卡面文本只取 cardName：s.card 可能是指纹（"#num:..."），不能当显示名用
+        data.cardName = s.cardName ?? "";
+        data.logicalType = (NumberCardData.LogicalType)Mathf.Clamp(s.logicalType, 0, 3);
+        data.layoutType = (NumberCardLayoutType)Mathf.Clamp(s.layoutType, 0, 3);
+
+        data.partA = BuildComponent(s.partA);
+        if (data.partA == null) data.partA = new NumberComponent();
+
+        data.partB = s.hasPartB ? BuildComponent(s.partB) : null;
+        if (s.hasPartB && data.partB == null) data.partB = new NumberComponent();
+
+        return data;
+    }
+
+    /// <summary>按结构快照重建数字卡实例（数值优先取实例动态值）</summary>
+    public static NumberCardInstance BuildNumberCardInstance(SavedNumberCard s)
+    {
+        NumberCardData data = BuildNumberCardData(s);
+        if (data == null) return null;
+
+        NumberCardInstance instance = new NumberCardInstance(data);
+        instance.currentA = s.valueA;
+        instance.currentB = s.valueB;
+        instance.currentDiceSidesA = s.diceSidesA;
+        instance.currentDiceSidesB = s.diceSidesB;
+        return instance;
+    }
+
+    private static SavedNumberComponent CaptureComponent(NumberComponent c)
+    {
+        if (c == null) return new SavedNumberComponent();
+        return new SavedNumberComponent
+        {
+            isDice = c.isDice,
+            isIncremental = c.isIncremental,
+            isGolden = c.isGolden,
+            value = c.value,
+            diceSides = c.diceSides
+        };
+    }
+
+    private static NumberComponent BuildComponent(SavedNumberComponent c)
+    {
+        if (c == null) return null;
+        return new NumberComponent
+        {
+            isDice = c.isDice,
+            isIncremental = c.isIncremental,
+            isGolden = c.isGolden,
+            value = c.value,
+            diceSides = c.diceSides
+        };
+    }
+
+    /// <summary>抓取填空卡结构快照</summary>
+    public static SavedFormulaCard CaptureFormulaCard(FormulaCardData card)
+    {
+        SavedFormulaCard s = new SavedFormulaCard();
+        if (card == null) return s;
+
+        s.name = card.name;
+        s.id = card.FormulaCardId;
+        s.pattern = card.Pattern;
+        s.requiredCount = card.RequiredCount;
+        s.price = card.CardPrice;
+        return s;
+    }
+
+    /// <summary>快照是否代表"无公式卡"</summary>
+    public static bool IsEmptyFormula(SavedFormulaCard s)
+    {
+        return s == null ||
+               (string.IsNullOrEmpty(s.name) && string.IsNullOrEmpty(s.pattern) && s.id == 0);
+    }
+
+    /// <summary>
+    /// 解析填空卡：真资产名 → 卡库 id（运行时卡）→ 已加载同类资产 → 按结构重建。
+    /// 四级依次兜底，任何一级命中即可恢复；不会再因"卡是运行时对象"而整档作废。
+    /// </summary>
+    public static FormulaCardData ResolveFormulaCard(SavedFormulaCard s)
+    {
+        if (IsEmptyFormula(s)) return null;
+
+        // 1. 真资产（如 starterFormulaCards 里的 .asset）
+        if (!string.IsNullOrEmpty(s.name))
+        {
+            FormulaCardData byName = FindFormulaCardData(s.name);
+            if (byName != null) return byName;
+        }
+
+        // 2. 运行时卡库：FormulaCardId 唯一
+        CardManager cm = CardManager.Instance;
+        if (cm != null && cm.formulaCardLibrary != null && s.id != 0)
+        {
+            FormulaCardData byId = cm.formulaCardLibrary.GetCardById(s.id);
+            if (byId != null) return byId;
+        }
+
+        // 3. 已加载的同类资产（覆盖未挂进卡库的资产）
+        FormulaCardData[] loaded = Resources.FindObjectsOfTypeAll<FormulaCardData>();
+        for (int i = 0; i < loaded.Length; i++)
+        {
+            FormulaCardData candidate = loaded[i];
+            if (candidate != null && s.id != 0 && candidate.FormulaCardId == s.id)
+            {
+                return candidate;
+            }
+        }
+
+        // 4. 结构重建兜底（卡库被改动/资产被删时不至于丢整档）
+        if (!string.IsNullOrEmpty(s.pattern))
+        {
+            FormulaCardData rebuild = ScriptableObject.CreateInstance<FormulaCardData>();
+            rebuild.name = string.IsNullOrEmpty(s.name) ? s.pattern : s.name;
+            rebuild.Name = s.pattern;
+            rebuild.Pattern = s.pattern;
+            rebuild.RequiredCount = s.requiredCount > 0 ? s.requiredCount : 1;
+            rebuild.CardPrice = s.price;
+            rebuild.FormulaCardId = s.id;
+            return rebuild;
+        }
+
         return null;
     }
 
@@ -627,6 +831,47 @@ public static class RunSaveManager
 
     #region 不变量验证（防作弊第二道关卡）
 
+    /// <summary>骰子面数上限：游戏内最高 20（赌场专员），留足余量只用来拦住明显被改过的值</summary>
+    private const int MaxDiceSides = 100000;
+    /// <summary>
+    /// 数字组件/实例数值上限：字段本身是 int，任何 int 都是可表示值；
+    /// 上限只用于拦住明显被改过的值。取 int.MaxValue 避免长局（无尽模式）里
+    /// 数值正常增长后被误判成篡改导致整档作废。
+    /// </summary>
+    private const int MaxCardComponentValue = int.MaxValue;
+    /// <summary>单个祝福的层数上限（无尽模式可叠很高，只拦明显异常值）</summary>
+    private const int MaxBlessingStack = 100000;
+
+    /// <summary>校验单个数字组件快照是否合法</summary>
+    private static bool IsValidComponent(SavedNumberComponent c)
+    {
+        if (c == null) return false;
+        if (c.diceSides < 0 || c.diceSides > MaxDiceSides) return false;
+        if (c.value < -MaxCardComponentValue || c.value > MaxCardComponentValue) return false;
+
+        // 骰子必须有面数；非骰子不应带面数（赌具升级/赌场专员只改实例字段，不动结构）
+        if (c.isDice && c.diceSides <= 0) return false;
+        return true;
+    }
+
+    /// <summary>校验数字卡结构快照（库存与商店共用）</summary>
+    private static bool IsValidNumberCardSnapshot(SavedNumberCard s)
+    {
+        if (s == null) return false;
+        if (s.logicalType < 0 || s.logicalType > 3) return false;
+        if (s.layoutType < 0 || s.layoutType > 3) return false;
+        if (!IsValidComponent(s.partA)) return false;
+        if (s.hasPartB && !IsValidComponent(s.partB)) return false;
+
+        if (s.diceSidesA < 0 || s.diceSidesA > MaxDiceSides) return false;
+        if (s.diceSidesB < 0 || s.diceSidesB > MaxDiceSides) return false;
+        if (s.valueA < -MaxCardComponentValue || s.valueA > MaxCardComponentValue) return false;
+        if (s.valueB < -MaxCardComponentValue || s.valueB > MaxCardComponentValue) return false;
+
+        // 必须至少有一种可识别的身份：资产名 / 显示名 / 结构（partA 已在上面校验）
+        return true;
+    }
+
     /// <summary>
     /// 对解析后的存档做业务不变量验证。
     /// 即使攻击者同时改写哈希（拿到密钥），逻辑上不可能的数值也会在这里被拒绝。
@@ -653,8 +898,14 @@ public static class RunSaveManager
         // 回合范围（防御性放宽到十万回合，无尽模式理论上可无限）
         if (d.currentRound < 1 || d.currentRound > 100000) return false;
 
-        // 库存
-        if (d.numberCards == null || d.numberCards.Count < PlayerCardInventory.Instance.minNumberCardCount)
+        // 库存（数量下限取 Inspector 配置；玩家库存实例尚未就绪时按 1 兜底，
+        // 避免"主菜单刷新早于 Awake"这类时序问题把好档误判成废档）
+        int minNumberCount = PlayerCardInventory.Instance != null
+            ? PlayerCardInventory.Instance.minNumberCardCount : 1;
+        int minFormulaCount = PlayerCardInventory.Instance != null
+            ? PlayerCardInventory.Instance.minFormulaCardCount : 1;
+
+        if (d.numberCards == null || d.numberCards.Count < minNumberCount)
         {
             Debug.LogWarning("[RunSave] 数字卡数量低于下限");
             return false;
@@ -663,23 +914,16 @@ public static class RunSaveManager
         for (int i = 0; i < d.numberCards.Count; i++)
         {
             SavedNumberCard saved = d.numberCards[i];
-            if (saved == null || FindNumberCardData(saved.card) == null)
+            if (!IsValidNumberCardSnapshot(saved))
             {
-                Debug.LogWarning($"[RunSave] 数字卡资产不存在：{(saved == null ? "<空记录>" : saved.card)}" +
-                                 "（存档按 SO.name 记录；若为新加入的初始卡，请确认它挂在 CardManager.starterNumberCards 上）");
-                return false;
-            }
-            // 骰子面数只能是 0（非骰子）或正常面数，越界值说明被改过
-            if (saved.diceSidesA < 0 || saved.diceSidesA > 1000 ||
-                saved.diceSidesB < 0 || saved.diceSidesB > 1000)
-            {
-                Debug.LogWarning("[RunSave] 骰子面数非法");
+                Debug.LogWarning($"[RunSave] 数字卡结构非法（第 {i} 张）：" +
+                                 $"{(saved == null ? "<空记录>" : saved.cardName)}");
                 return false;
             }
         }
 
-        // 填空卡
-        if (d.formulaCards == null || d.formulaCards.Count < PlayerCardInventory.Instance.minFormulaCardCount)
+        // 填空卡（同样按结构快照校验，不再要求资产存在）
+        if (d.formulaCards == null || d.formulaCards.Count < minFormulaCount)
         {
             Debug.LogWarning("[RunSave] 填空卡数量低于下限");
             return false;
@@ -687,10 +931,15 @@ public static class RunSaveManager
         if (d.formulaCards.Count > 10000) return false;
         for (int i = 0; i < d.formulaCards.Count; i++)
         {
-            if (FindFormulaCardData(d.formulaCards[i]) == null)
+            SavedFormulaCard saved = d.formulaCards[i];
+            if (IsEmptyFormula(saved) || string.IsNullOrEmpty(saved.pattern))
             {
-                Debug.LogWarning($"[RunSave] 填空卡资产不存在：{d.formulaCards[i]}" +
-                                 "（若为新加入的初始公式卡，请确认它挂在 CardManager.starterFormulaCards 上）");
+                Debug.LogWarning($"[RunSave] 填空卡结构缺失（第 {i} 张）");
+                return false;
+            }
+            if (saved.requiredCount < 1 || saved.requiredCount > 20)
+            {
+                Debug.LogWarning($"[RunSave] 填空卡所需数量非法：{saved.requiredCount}");
                 return false;
             }
         }
@@ -702,22 +951,27 @@ public static class RunSaveManager
             if (idx < 0 || idx >= d.numberCards.Count) return false;
         }
 
-        // 公式槽位
-        FormulaCardData formula = string.IsNullOrEmpty(d.currentFormulaCard)
-            ? null : FindFormulaCardData(d.currentFormulaCard);
-        if (!string.IsNullOrEmpty(d.currentFormulaCard) && formula == null)
+        // 公式槽位（当前公式卡同样按结构快照校验）
+        int requiredCount = 0;
+        bool hasFormula = !IsEmptyFormula(d.currentFormula);
+        if (hasFormula)
         {
-            Debug.LogWarning($"[RunSave] 公式卡资产不存在：{d.currentFormulaCard}");
-            return false;
+            if (string.IsNullOrEmpty(d.currentFormula.pattern) ||
+                d.currentFormula.requiredCount < 1 || d.currentFormula.requiredCount > 20)
+            {
+                Debug.LogWarning("[RunSave] 当前公式卡结构非法");
+                return false;
+            }
+            requiredCount = d.currentFormula.requiredCount;
         }
 
         if (d.selectedSlotHandIndices == null) return false;
-        if (formula == null && d.selectedSlotHandIndices.Count > 0) return false;
+        if (!hasFormula && d.selectedSlotHandIndices.Count > 0) return false;
 
         // 未结算时允许"一张都还没放"（列表为空）或"放了一部分"，
         // 只要不超过槽位总数即为合法——旧实现要求数量必须恰好等于 RequiredCount，
         // 导致"抽完牌还没摆就退出"的存档被误判作废。
-        if (formula != null && d.selectedSlotHandIndices.Count > formula.RequiredCount) return false;
+        if (hasFormula && d.selectedSlotHandIndices.Count > requiredCount) return false;
 
         HashSet<int> usedHand = new HashSet<int>();
         foreach (int slotIdx in d.selectedSlotHandIndices)
@@ -732,8 +986,8 @@ public static class RunSaveManager
         // 结算待完成状态下必须已填满所有槽位（否则无法复算本次结算）
         if (d.sceneState == 2)
         {
-            if (formula == null) return false;
-            if (d.selectedSlotHandIndices.Count != formula.RequiredCount) return false;
+            if (!hasFormula) return false;
+            if (d.selectedSlotHandIndices.Count != requiredCount) return false;
             foreach (int slotIdx in d.selectedSlotHandIndices)
             {
                 if (slotIdx < 0) return false;
@@ -742,42 +996,65 @@ public static class RunSaveManager
 
         // 祝福
         if (d.ownedBlessings == null || d.blessingsEverPurchased == null) return false;
-        HashSet<int> seenIds = new HashSet<int>();
+
+        // 同一祝福出现多条记录是合法状态（旧版本按"每次获得一条实例"写档），
+        // 这里按 id 累加层数校验，不再因"同一 id 出现多次"整档作废。
+        Dictionary<int, int> blessingTotals = new Dictionary<int, int>();
         foreach (SavedIntPair pair in d.ownedBlessings)
         {
-            if (pair.v < 1 || pair.v > 10000) return false;
-            if (!seenIds.Add(pair.k)) return false; // 重复 id
+            if (pair == null) return false;
+            if (pair.v < 1 || pair.v > MaxBlessingStack) return false;
             if (FindBlessingData(pair.k) == null)
             {
                 Debug.LogWarning($"[RunSave] 祝福 id 不存在：{pair.k}");
                 return false;
             }
+
+            int total;
+            blessingTotals.TryGetValue(pair.k, out total);
+            total += pair.v;
+            if (total > MaxBlessingStack) return false;
+            blessingTotals[pair.k] = total;
         }
         foreach (int id in d.blessingsEverPurchased)
         {
             if (FindBlessingData(id) == null) return false;
         }
 
-        // 商店商品
+        // 商店商品（数字卡/填空卡按结构快照校验；空槽位 card 为空串属正常）
         if (d.shopNumberCards == null || d.shopFormulaCards == null || d.shopBlessings == null) return false;
         foreach (SavedShopNumberItem item in d.shopNumberCards)
         {
             if (item == null) return false;
-            if (!string.IsNullOrEmpty(item.card) && FindNumberCardData(item.card) == null) return false;
+            if (!string.IsNullOrEmpty(item.card) || !string.IsNullOrEmpty(item.cardName))
+            {
+                if (item.partA == null) return false;
+                if (item.logicalType < 0 || item.logicalType > 3) return false;
+                if (item.layoutType < 0 || item.layoutType > 3) return false;
+                if (!IsValidComponent(item.partA)) return false;
+                if (item.hasPartB && !IsValidComponent(item.partB)) return false;
+                if (item.diceSidesA < 0 || item.diceSidesA > MaxDiceSides) return false;
+                if (item.diceSidesB < 0 || item.diceSidesB > MaxDiceSides) return false;
+            }
             if (!IsNonNegativeIntegerString(item.price)) return false;
         }
         foreach (SavedShopFormulaItem item in d.shopFormulaCards)
         {
             if (item == null) return false;
-            if (!string.IsNullOrEmpty(item.card) && FindFormulaCardData(item.card) == null) return false;
+            if (!string.IsNullOrEmpty(item.card) || !string.IsNullOrEmpty(item.pattern))
+            {
+                if (string.IsNullOrEmpty(item.pattern)) return false;
+                if (item.requiredCount < 1 || item.requiredCount > 20) return false;
+            }
             if (!IsNonNegativeIntegerString(item.price)) return false;
         }
         foreach (SavedShopBlessingItem item in d.shopBlessings)
         {
             if (item == null) return false;
             if (item.blessingId != 0 && FindBlessingData(item.blessingId) == null) return false;
-            // 祝福价格是 BigInteger（24 亿经济体系下很容易超过 long），必须按大整数解析
-            if (!IsNonNegativeIntegerString(item.price)) return false;
+            // 祝福价格是 BigInteger（24 亿经济体系下很容易超过 long），必须按大整数解析。
+            // 允许负数：暗箱操作的祝福按"原价相反数的 2 倍"在售，负价是合法状态。
+            if (!IsIntegerString(item.price)) return false;
         }
 
         // 槽位数与解锁次数的合理性
@@ -791,14 +1068,23 @@ public static class RunSaveManager
     /// <summary>严格校验"十进制非负整数字符串"（用于价格等 BigInteger 字段）</summary>
     private static bool IsNonNegativeIntegerString(string value)
     {
-        if (string.IsNullOrEmpty(value)) return false;
-
         BigInteger parsed;
-        if (!BigInteger.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out parsed))
-        {
-            return false;
-        }
+        if (!IsIntegerString(value, out parsed)) return false;
         return parsed >= BigInteger.Zero;
+    }
+
+    /// <summary>严格校验"十进制整数字符串"（允许负号：暗箱操作的负价祝福）</summary>
+    private static bool IsIntegerString(string value)
+    {
+        BigInteger parsed;
+        return IsIntegerString(value, out parsed);
+    }
+
+    private static bool IsIntegerString(string value, out BigInteger parsed)
+    {
+        parsed = BigInteger.Zero;
+        if (string.IsNullOrEmpty(value)) return false;
+        return BigInteger.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out parsed);
     }
 
     #endregion

@@ -15,9 +15,7 @@ MonoBehaviour:
   blessingId: 38
   blessingName: "\u6781\u7B80\u4E3B\u4E49"
   description: "\u672C\u5C40\u6E38\u620F\u6BCF\u5220\u9664\u8FC7\u4E00\u6B21\u6E38\u620F\u5361\u6216\u586B\u7A7A\u5361\uFF0C\u83B7\u5F971\u6C38\u4E45\u500D\u7387"
-  basePrice: 100000
+  basePrice: 10000
   isStackable: 1
   blessingType: 37
-  effectValue: 0
-  bonusPoints: 0
   refreshBehavior: 0

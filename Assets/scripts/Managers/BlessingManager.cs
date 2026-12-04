@@ -48,6 +48,7 @@ public class BlessingManager : MonoBehaviour
     public int nihilismCount = 0;                       // 虚无主义数量
     private BlessingData darkBoxTargetBlessing = null;  // 暗箱操作选中的目标祝福
     public int darkBoxPurchaseCount = 0;                // 暗箱操作购买次数
+    private bool darkBoxPenaltyApplied = false;         // 暗箱操作的 2 倍扣点是否已执行（目标祝福留在商店里时只扣一次）
     public int pureVesselPendingCharges = 0;            // 纯粹容器待生效层数（获得 +1、被下一次购买消耗 -1；实际层数以 ownedBlessings 为准）
     private BlessingData lastObtainedStackableBlessing = null; // 好事成双：上一个获得的可叠加祝福（好事成双自身不计入）
     private BlessingData lastAcquiredBlessingForAchievement = null; // 成就"套娃"：上一个获得的祝福（任意祝福都入记录，用于连续判定）
@@ -177,6 +178,7 @@ public class BlessingManager : MonoBehaviour
         ruminationList.Clear();             //反刍
         darkBoxTargetBlessing = null;       // 暗箱操作目标祝福
         darkBoxPurchaseCount = 0;           // 暗箱操作购买次数
+        darkBoxPenaltyApplied = false;      // 暗箱操作扣点标记
         hasYinYang = false;                 // 阴阳
         hasFall = false;                    // 坠落
         reverse = 0;                        // 翻转
@@ -223,11 +225,32 @@ public class BlessingManager : MonoBehaviour
     /// 必须逐字段保存；ownedBlessings 按获得顺序保存。</summary>
     public void CaptureToSave(RunSaveData d)
     {
+        // 按 id 聚合成一条：ownedBlessingInstance 是"每获得一次追加一条"，
+        // 同一祝福买第二层就会产生重复 id。旧实现把每条实例都写进存档，
+        // 读取时被 ValidateRunSave 的"重复 id"判定为篡改 → 整档作废
+        // （无尽/长局堆叠祝福后几乎必然触发，表现为"退出后无法继续"）。
+        // 数量取 ownedBlessings 的权威层数；order 仍按首次获得顺序。
         d.ownedBlessings.Clear();
+        HashSet<int> capturedIds = new HashSet<int>();
         foreach (var instance in ownedBlessingInstance)
         {
-            if (instance != null && instance.data != null)
-                d.ownedBlessings.Add(new SavedIntPair(instance.data.blessingId, instance.purchaseCount));
+            if (instance == null || instance.data == null) continue;
+
+            int id = instance.data.blessingId;
+            if (!capturedIds.Add(id)) continue;
+
+            int count;
+            if (!ownedBlessings.TryGetValue(id, out count) || count <= 0)
+                count = instance.purchaseCount;
+            d.ownedBlessings.Add(new SavedIntPair(id, count));
+        }
+
+        // 兜底：只在 ownedBlessings 里登记、实例列表里没有的（例如效果代码直接改字典）
+        foreach (var kvp in ownedBlessings)
+        {
+            if (kvp.Value <= 0) continue;
+            if (!capturedIds.Add(kvp.Key)) continue;
+            d.ownedBlessings.Add(new SavedIntPair(kvp.Key, kvp.Value));
         }
 
         d.blessingsEverPurchased.Clear();
@@ -266,6 +289,7 @@ public class BlessingManager : MonoBehaviour
         d.wishCoinPurchaseCount = wishCoinPurchaseCount;
         d.nihilismCount = nihilismCount;
         d.darkBoxPurchaseCount = darkBoxPurchaseCount;
+        d.darkBoxPenaltyApplied = darkBoxPenaltyApplied;
         d.pureVesselPendingCharges = pureVesselPendingCharges;
         d.hasLeadingCharge = hasLeadingCharge;
         d.hasGambleToWin = hasGambleToWin;
@@ -328,19 +352,38 @@ public class BlessingManager : MonoBehaviour
         InitializeBlessingSystem();
 
         // 拥有的祝福（按保存顺序重建 ownedBlessings / ownedBlessingInstance）
+        // 同一 id 出现多条时按层数累加（旧版本存档会这样写，必须兼容），
+        // 合并后只保留一条实例记录，避免层数被重复计算。
+        Dictionary<int, int> blessingTotals = new Dictionary<int, int>();
+        List<int> blessingOrder = new List<int>();
         foreach (SavedIntPair pair in d.ownedBlessings)
         {
-            BlessingData data = RunSaveManager.FindBlessingData(pair.k);
+            if (pair == null) continue;
+
+            int merged;
+            if (!blessingTotals.TryGetValue(pair.k, out merged))
+            {
+                merged = 0;
+                blessingOrder.Add(pair.k);
+            }
+            blessingTotals[pair.k] = merged + pair.v;
+        }
+
+        foreach (int id in blessingOrder)
+        {
+            BlessingData data = RunSaveManager.FindBlessingData(id);
             if (data == null)
             {
-                Debug.LogError($"[RunSave] 祝福 id 不存在：{pair.k}");
+                Debug.LogError($"[RunSave] 祝福 id 不存在：{id}");
                 return false;
             }
-            ownedBlessings[data.blessingId] = pair.v;
-            ownedBlessingInstance.Add(new BlessingInstance(data, pair.v));
+
+            int count = blessingTotals[id];
+            ownedBlessings[data.blessingId] = count;
+            ownedBlessingInstance.Add(new BlessingInstance(data, count));
 
             blessingTypeCount.TryGetValue(data.blessingType, out int typeCount);
-            blessingTypeCount[data.blessingType] = typeCount + pair.v;
+            blessingTypeCount[data.blessingType] = typeCount + count;
         }
 
         blessingsEverPurchased = new HashSet<int>(d.blessingsEverPurchased);
@@ -380,6 +423,7 @@ public class BlessingManager : MonoBehaviour
         wishCoinPurchaseCount = d.wishCoinPurchaseCount;
         nihilismCount = d.nihilismCount;
         darkBoxPurchaseCount = d.darkBoxPurchaseCount;
+        darkBoxPenaltyApplied = d.darkBoxPenaltyApplied;
         pureVesselPendingCharges = d.pureVesselPendingCharges;
         hasLeadingCharge = d.hasLeadingCharge;
         hasGambleToWin = d.hasGambleToWin;
@@ -462,8 +506,8 @@ public class BlessingManager : MonoBehaviour
         // 价格为0的祝福直接购买成功（如祝福逢七过，贷款钱包）
             Debug.Log($"购买【{blessingData.blessingName}】成功！价格：免费");
         }
-        // 检查点数是否足够
-        else if (GameManager.Instance.currentPoints < finalPrice)
+        // 检查点数是否足够（负价祝福不需要点数，买入反而返点，见暗箱操作）
+        else if (finalPrice > 0 && GameManager.Instance.currentPoints < finalPrice)
         {
             Debug.LogWarning($"点数不足！需要{finalPrice}，当前{GameManager.Instance.currentPoints}");
             return false;
@@ -836,9 +880,10 @@ public class BlessingManager : MonoBehaviour
                 break;
 
             case BlessingData.BlessingType.YinYang:
-                // 阴阳：每回合开始时点数取反（逻辑在 GameManager.StartPlayerTurn 中）
+                // 阴阳：每回合开始时点数取反（逻辑在 GameManager.StartPlayerTurn 中）；
+                // 每回合商店初始必定出现一个"翻转"（逻辑在 ShopManager.GenerateBlessings 的 isShopInitial 分支）
                 hasYinYang = true;
-                Debug.Log("阴阳祝福激活：每回合开始时点数将取反");
+                Debug.Log("阴阳祝福激活：每回合开始时点数将取反，且每回合商店初始必定出现【翻转】");
                 break;
 
             case BlessingData.BlessingType.Fall:
@@ -921,7 +966,7 @@ public class BlessingManager : MonoBehaviour
                 break;
 
             case BlessingData.BlessingType.SellOff:
-                // 变卖 - 可叠加：如果至少有六张不含黄金数的数字卡，失去所有含黄金数的数字卡，获得黄金数总和两倍的永久倍率
+                // 变卖 - 可叠加：如果至少有六张不含黄金数的数字卡，失去所有含黄金数的数字卡，获得黄金数总和三倍的永久倍率
                 sellOff++;
                 ApplySellOffEffect();
                 Debug.Log($"变卖祝福激活：当前变卖数量 {sellOff}");
@@ -1162,10 +1207,15 @@ public class BlessingManager : MonoBehaviour
                 blessingTypeCount.Remove(data.blessingType);
         }
 
-        // 3. 从 ownedBlessingInstance 移除一条对应记录
+        // 3. 从 ownedBlessingInstance 移除一层（聚合存档后一条实例可能代表多层：
+        //    优先扣减实例自身层数，只有减到 0 才整条移除，
+        //    否则"祝福还在，但我的祝福面板/存档里少了一层"）
         var instance = ownedBlessingInstance.Find(i => i.data != null && i.data.blessingId == data.blessingId);
         if (instance != null)
-            ownedBlessingInstance.Remove(instance);
+        {
+            if (instance.purchaseCount > 1) instance.purchaseCount--;
+            else ownedBlessingInstance.Remove(instance);
+        }
 
         // 4. 递减对应的类型计数变量
         DecreaseStarCountVariable(data);
@@ -1278,8 +1328,41 @@ public class BlessingManager : MonoBehaviour
 
         // 保存目标祝福
         darkBoxTargetBlessing = selectedBlessing;
-        Debug.Log($"暗箱操作已锁定：下次商店必出【{selectedBlessing.blessingName}】，扣除2倍点数");
+        darkBoxPenaltyApplied = false;   // 新的一次暗箱操作：扣点重新开始计
+        Debug.Log($"暗箱操作已锁定：下次商店必出【{selectedBlessing.blessingName}】，价格为其原价的 -2 倍（生成时先扣 2 倍点数）");
         UIManager.Instance.CloseDarkBoxBlessSelection();
+    }
+
+    /// <summary>
+    /// 暗箱操作：目标祝福当前是否处于"负价在售"状态。
+    /// 成立时该祝福的商店标价与实扣价统一按 GetDarkBoxPrice（原价的相反数的 2 倍）计算。
+    /// </summary>
+    public bool IsDarkBoxPriceActive(BlessingData blessing)
+    {
+        return blessing != null
+            && darkBoxTargetBlessing != null
+            && blessing.blessingId == darkBoxTargetBlessing.blessingId;
+    }
+
+    /// <summary>暗箱操作负价：原价格的相反数的 2 倍（买入即返还 2 倍原价点数）</summary>
+    public BigInteger GetDarkBoxPrice(BlessingData blessing, float priceMultiplier)
+    {
+        if (blessing == null) return BigInteger.Zero;
+        BigInteger normalPrice = (BigInteger)blessing.CalculatePrice(
+            GetBlessingCount(blessing.blessingId), priceMultiplier);
+        return -2 * normalPrice;
+    }
+
+    /// <summary>暗箱操作的 2 倍扣点是否已经执行过（目标祝福可能跨多次刷新留在商店里）</summary>
+    public bool HasAppliedDarkBoxPenalty()
+    {
+        return darkBoxPenaltyApplied;
+    }
+
+    /// <summary>标记暗箱操作的 2 倍扣点已执行，避免同一目标被反复扣点</summary>
+    public void MarkDarkBoxPenaltyApplied()
+    {
+        darkBoxPenaltyApplied = true;
     }
 
     /// <summary>
@@ -1291,11 +1374,12 @@ public class BlessingManager : MonoBehaviour
     }
 
     /// <summary>
-    /// 暗箱操作效果已使用（商店刷新后调用）
+    /// 暗箱操作效果已使用（买下目标祝福后调用）
     /// </summary>
     public void ConsumeDarkBox()
     {
         darkBoxTargetBlessing = null;
+        darkBoxPenaltyApplied = false;
     }
 
     
@@ -1388,6 +1472,13 @@ public class BlessingManager : MonoBehaviour
     /// </summary>
     private BlessingData ResolvePurchasePayment(BlessingData purchasedBlessing, float priceMultiplier, out BigInteger price)
     {
+        // 暗箱操作负价优先：负价本身不消耗纯粹容器（容器用来"顶替付款"，负价是返点）
+        if (IsDarkBoxPriceActive(purchasedBlessing))
+        {
+            price = GetDarkBoxPrice(purchasedBlessing, priceMultiplier);
+            return null;
+        }
+
         price = (BigInteger)purchasedBlessing.CalculatePrice(
             GetBlessingCount(purchasedBlessing.blessingId), priceMultiplier);
 
@@ -1423,6 +1514,11 @@ public class BlessingManager : MonoBehaviour
     public BigInteger GetEffectiveBlessingPrice(BlessingData blessingData, float priceMultiplier)
     {
         if (blessingData == null) return BigInteger.Zero;
+
+        // 暗箱操作：目标祝福按"原价的相反数的 2 倍"在售（负价），
+        // 标价与实扣必须同一口径，否则会出现"显示负价、实际按正价扣"。
+        if (IsDarkBoxPriceActive(blessingData))
+            return GetDarkBoxPrice(blessingData, priceMultiplier);
 
         BigInteger price;
         ResolvePurchasePayment(blessingData, priceMultiplier, out price);
@@ -1665,6 +1761,7 @@ public class BlessingManager : MonoBehaviour
         ruminationList.Clear();             //反刍
         darkBoxTargetBlessing = null;       // 暗箱操作目标祝福
         darkBoxPurchaseCount = 0;           // 暗箱操作购买次数
+        darkBoxPenaltyApplied = false;      // 暗箱操作扣点标记
         hasYinYang = false;                 // 阴阳
         hasFall = false;                    // 坠落
         reverse = 0;                        // 翻转
@@ -2017,6 +2114,9 @@ public class BlessingManager : MonoBehaviour
 
             // 克隆新卡，把递增换成~20~骰子，其他完全不变
             NumberCardData newCard = ScriptableObject.CreateInstance<NumberCardData>();
+            // 继承源卡的资产名：图鉴按 SO.name 认身份，克隆卡不带走名字会导致
+            // "获得了这张卡却点不亮图鉴"（运行时对象本身就是空 name）。
+            newCard.name = inst.cardData.name;
             newCard.cardName = inst.cardData.cardName;
             newCard.logicalType = inst.cardData.logicalType;
             newCard.layoutType = inst.cardData.layoutType;
@@ -2085,6 +2185,8 @@ public class BlessingManager : MonoBehaviour
 
             // 克隆一张新卡，不影响原卡与商店
             NumberCardData newCard = ScriptableObject.CreateInstance<NumberCardData>();
+            // 同狂赌之渊：克隆卡必须继承源卡资产名，否则图鉴身份丢失
+            newCard.name = inst.cardData.name;
             newCard.cardName = inst.cardData.cardName;
             newCard.logicalType = inst.cardData.logicalType;
             newCard.layoutType = inst.cardData.layoutType;
@@ -2345,8 +2447,20 @@ public class BlessingManager : MonoBehaviour
     }
 
     /// <summary>
+    /// 变卖祝福：黄金数总和 → 永久倍率增益（三倍）。
+    /// 独立成纯函数便于离线回归；三倍乘法做饱和处理，避免极端黄金数溢出成负倍率。
+    /// </summary>
+    public static long ComputeSellOffMultiplierGain(long goldenSum)
+    {
+        const long Factor = 3;
+        if (goldenSum > 0 && goldenSum > long.MaxValue / Factor) return long.MaxValue;
+        if (goldenSum < 0 && goldenSum < long.MinValue / Factor) return long.MinValue;
+        return goldenSum * Factor;
+    }
+
+    /// <summary>
     /// 变卖祝福效果：如果至少有六张不含黄金数的数字卡，
-    /// 失去所有含黄金数的数字卡，获得黄金数总和两倍的永久倍率
+    /// 失去所有含黄金数的数字卡，获得黄金数总和三倍的永久倍率
     /// </summary>
     private void ApplySellOffEffect()
     {
@@ -2397,15 +2511,17 @@ public class BlessingManager : MonoBehaviour
             inventory.RemoveNumberCard(card);
         }
 
-        // 5. 获得黄金数总和两倍的永久倍率
-        totalMultiplierBonus += goldenSum * 2;
+        // 5. 获得黄金数总和三倍的永久倍率（饱和乘法，防止极端数值溢出成负倍率）
+        long sellOffGain = ComputeSellOffMultiplierGain(goldenSum);
+
+        totalMultiplierBonus += sellOffGain;
 
         // 6. 同步牌堆（移除的卡不再进入后续抽卡）
         if (CardManager.Instance != null)
             CardManager.Instance.SyncDeckFromInventory();
 
         Debug.Log($"变卖祝福生效：失去 {goldenCards.Count} 张含黄金数的数字卡，黄金数总和 {goldenSum}，" +
-            $"获得永久倍率 +{goldenSum * 2}，当前永久倍率 {totalMultiplierBonus}");
+            $"获得永久倍率 +{sellOffGain}，当前永久倍率 {totalMultiplierBonus}");
     }
 
     /// <summary>

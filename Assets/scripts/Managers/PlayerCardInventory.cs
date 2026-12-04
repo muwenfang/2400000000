@@ -157,7 +157,8 @@ public class PlayerCardInventory : MonoBehaviour// 玩家卡牌库存
         // partA 缺失说明该卡牌资产未配置完整，跳过并给出明确提示，避免空引用
         if (card.partA == null)
         {
-            Debug.LogError($"[PlayerCardInventory] 数字卡「{card.name}」缺少 partA（未配置数字/骰子组件），已跳过。请在 Inspector 中检查该卡牌资产。");
+            // 日志用显示名 cardName：运行时卡的 SO.name 可能是空串或结构指纹，肉眼无法辨认
+            Debug.LogError($"[PlayerCardInventory] 数字卡「{card.cardName}」缺少 partA（未配置数字/骰子组件），已跳过。请在 Inspector 中检查该卡牌资产。");
             return;
         }
 
@@ -197,7 +198,7 @@ public class PlayerCardInventory : MonoBehaviour// 玩家卡牌库存
     {
         if (numberCards.Remove(card))
         {
-            Debug.Log($"[PlayerCardInventory] 成功删除数字卡：{card.cardData.name}（剩余 {numberCards.Count} 张）");
+            Debug.Log($"[PlayerCardInventory] 成功删除数字卡：{card.cardData.cardName}（剩余 {numberCards.Count} 张）");
             NotifyInventoryChanged();
             return true;
         }
@@ -273,25 +274,21 @@ public class PlayerCardInventory : MonoBehaviour// 玩家卡牌库存
     // 局内存档（RunSave）
     // =========================
 
-    /// <summary>捕获玩家卡牌库存（由 RunSaveManager 编排调用）</summary>
+    /// <summary>捕获玩家卡牌库存（由 RunSaveManager 编排调用）。
+    /// 卡牌一律按结构快照保存：数字卡库/公式卡库都是运行时对象（SO.name 为空），
+    /// 只存资产名会让存档在读取时判定为"资产不存在"。</summary>
     public void CaptureToSave(RunSaveData d)
     {
         d.numberCards.Clear();
         foreach (var instance in numberCards)
         {
-            SavedNumberCard s = new SavedNumberCard();
-            s.card = instance != null && instance.cardData != null ? instance.cardData.name : "";
-            s.valueA = instance != null ? instance.currentA : 0;
-            s.valueB = instance != null ? instance.currentB : 0;
-            s.diceSidesA = instance != null ? instance.currentDiceSidesA : 0;
-            s.diceSidesB = instance != null ? instance.currentDiceSidesB : 0;
-            d.numberCards.Add(s);
+            d.numberCards.Add(RunSaveManager.CaptureNumberCard(instance));
         }
 
         d.formulaCards.Clear();
         foreach (var card in formulaCards)
         {
-            d.formulaCards.Add(card != null ? card.name : "");
+            d.formulaCards.Add(RunSaveManager.CaptureFormulaCard(card));
         }
     }
 
@@ -307,27 +304,22 @@ public class PlayerCardInventory : MonoBehaviour// 玩家卡牌库存
 
         foreach (SavedNumberCard s in d.numberCards)
         {
-            NumberCardData data = RunSaveManager.FindNumberCardData(s.card);
-            if (data == null)
+            NumberCardInstance instance = RunSaveManager.BuildNumberCardInstance(s);
+            if (instance == null)
             {
-                Debug.LogError($"[RunSave] 数字卡资产不存在：{s.card}");
+                Debug.LogError($"[RunSave] 数字卡结构无法重建：{(s == null ? "<空记录>" : s.cardName)}");
                 return false;
             }
-
-            NumberCardInstance instance = new NumberCardInstance(data);
-            instance.currentA = s.valueA;
-            instance.currentB = s.valueB;
-            instance.currentDiceSidesA = s.diceSidesA;
-            instance.currentDiceSidesB = s.diceSidesB;
             numberCards.Add(instance);
         }
 
-        foreach (string cardName in d.formulaCards)
+        foreach (SavedFormulaCard s in d.formulaCards)
         {
-            FormulaCardData data = RunSaveManager.FindFormulaCardData(cardName);
+            FormulaCardData data = RunSaveManager.ResolveFormulaCard(s);
             if (data == null)
             {
-                Debug.LogError($"[RunSave] 填空卡资产不存在：{cardName}");
+                string desc = s == null ? "<空记录>" : $"id={s.id} name={s.name} pattern={s.pattern}";
+                Debug.LogError($"[RunSave] 填空卡无法解析：{desc}");
                 return false;
             }
             formulaCards.Add(data);

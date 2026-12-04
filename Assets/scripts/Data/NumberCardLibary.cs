@@ -384,6 +384,9 @@ public class NumberCardLibrary : ScriptableObject
     private NumberCardData CreatePreset(string name, int id, NumberCardData.LogicalType logic, NumberComponent a, NumberComponent b)
     { 
         NumberCardData ds = ScriptableObject.CreateInstance<NumberCardData>();//创建 NumberCardData 实例
+        // 运行时卡必须自带稳定名字：图鉴/任何按 SO.name 认身份的逻辑都依赖它。
+        // 用 "num_" 前缀避免与 Assets 里以三位数字命名的真资产（"002" 等）撞名。
+        ds.name = "num_" + id.ToString();
         ds.cardName = name;
         ds.logicalType = logic;
         ds.partA = a;
